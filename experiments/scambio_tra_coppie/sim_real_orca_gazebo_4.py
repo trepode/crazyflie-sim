@@ -1,7 +1,7 @@
 """
-Four CrazySim/Gazebo SITL Crazyflies.
+Script for gazebo simulation
 
-CF1 <-> CF2 and CF3 <-> CF4 exchange positions.
+CF1 - CF2 and CF3 - CF4 exchange positions
 
 Strategies:
 - orca
@@ -14,7 +14,7 @@ Features:
 - Goal arrival verification
 - CSV logging
 
-Requires orca_lib.py in the same directory.
+Requires orca_lib.py in the same directory
 """
 
 import argparse
@@ -42,10 +42,7 @@ warnings.filterwarnings(
     category=DeprecationWarning
 )
 
-# --------------------------------------------------
-# CONSTANTS
-# --------------------------------------------------
-
+# Constants
 DT = 0.05
 TIME_HORIZON = 3.0
 FLIGHT_HEIGHT = 0.50
@@ -56,10 +53,7 @@ N_DRONES = 4
 PAIRS = [(0, 1), (2, 3)]
 
 
-# --------------------------------------------------
-# UTILITY FUNCTIONS
-# --------------------------------------------------
-
+# Utility functions
 def distance(a, b):
     return math.hypot(a[0] - b[0], a[1] - b[1])
 
@@ -72,18 +66,12 @@ def clamp(value, lo, hi):
     return max(lo, min(hi, value))
 
 
-# --------------------------------------------------
-# PD GOAL CONTROLLER
-# --------------------------------------------------
-
+# PD goal controller
 def toward_goal(position, goal, speed, measured_velocity, kp, kd):
     """
-    Preferred velocity with position feedback and velocity damping.
-
-    v_pref = Kp * (goal - position) - Kd * measured_velocity
-
-    The resulting velocity is limited to the preferred speed.
-    ORCA subsequently computes the collision-avoiding velocity.
+    computation of preferred velocity with position feedback and velocity damping
+    
+    the resulting velocity is limited to the preferred speed
     """
     ex = goal[0] - position[0]
     ey = goal[1] - position[1]
@@ -101,28 +89,27 @@ def toward_goal(position, goal, speed, measured_velocity, kp, kd):
     return (vx, vy)
 
 
-# --------------------------------------------------
-# RIGHT BIAS
-# --------------------------------------------------
-
+# Right bias
 def turn_right(v, degrees):
-    """Rotate preferred velocity clockwise."""
+    """rotate preferred velocity clockwise"""
     angle = math.radians(degrees)
     c, s = math.cos(angle), math.sin(angle)
     return (c * v[0] + s * v[1], -s * v[0] + c * v[1])
 
 
-# --------------------------------------------------
-# MULTI-AGENT ORCA SOLVER
-# --------------------------------------------------
-
+# Multi-agent ORCA solver
 def solve_orca(preferred, constraints, max_speed):
     """
     Find the velocity closest to preferred subject to:
     - all ORCA half-plane constraints
     - maximum speed
+    
+    Questa funzione prende come input:
+    - preferred = velocità calcolata dal controller PD, eventualmente modificata dal right-bias
+    - constraints = lista di vincoli ORCA considerando tutti gli altri droni
+    - max_speed = è il limite massimo del modulo della velocità che il drone può avere, indipendentemente dalla velocità preferita
 
-    Simplified 2D multi-constraint solver.
+    Simplified 2D multi-constraint solver
     """
     tol = 1e-8
 
@@ -139,6 +126,9 @@ def solve_orca(preferred, constraints, max_speed):
 
         d = (direction[0] / length, direction[1] / length)
         normal = (-d[1], d[0])
+        
+        # c = dot(normal, point) rappresenta la soglia del vincolo ORCA, ossia il valore minimo che il prodotto scalare
+        # tra la normale e la velocità deve avere per essere considerata ammissibile 
         lines.append((point, d, normal, dot(normal, point)))
 
     def feasible(v):
@@ -148,6 +138,7 @@ def solve_orca(preferred, constraints, max_speed):
 
     pref_length = norm(preferred)
 
+    # quando la velocità preferita è ammissibile, la usiamo. altrimenti, la proiettiamo sul cerchio di raggio max_speed
     if pref_length <= max_speed:
         initial = preferred
     else:
@@ -156,11 +147,14 @@ def solve_orca(preferred, constraints, max_speed):
             preferred[1] * max_speed / pref_length
         )
 
+    # qui tra i candidati mettiamo anche la velocità nulla perchè in alcuni casi anche fermarsi può rispettare i vincoli.
+    # d'altro canto questa velocità non è sempre sicura perchè se un altro drone si avvicina troppo, fermarsi potrebbe 
+    # portare a una collisione.
     candidates = [initial, (0.0, 0.0)]
 
     for point, direction, _, _ in lines:
         b = dot(point, direction)
-        discriminant = b * b + max_speed ** 2 - dot(point, point)
+        discriminant = b ** 2 + max_speed ** 2 - dot(point, point)
 
         if discriminant < -tol:
             continue
@@ -168,6 +162,9 @@ def solve_orca(preferred, constraints, max_speed):
         root = math.sqrt(max(0.0, discriminant))
         low, high = -b - root, -b + root
 
+        # proiezione della velcoità preferita sulla retta del vincolo ORCA: supponendo che la velocità preferita non sia ammissibile,
+        # il punto della retta più vicino a quella velocità lo troviamo proiettando la velocità preferita sulla retta del vincolo ORCA.
+        # questa formula ci dice quanto dobbiamo spostarci lungo dal punto p lungo la direzione d per raggiungere la proiezione
         target_t = dot(
             (preferred[0] - point[0], preferred[1] - point[1]),
             direction
@@ -179,6 +176,14 @@ def solve_orca(preferred, constraints, max_speed):
                 point[1] + t * direction[1]
             ))
 
+    # avendo più droni dobbiamo calcolare le intersezioni tra le rette dei vincoli ORCA. per farlo usiamo la regola di Cramer per
+    # risolvere il sistema lineare formato dalle due rette.
+    # in particolare per CF1 consideriamo:
+    # - vincolo di CF1 rispetto a CF2
+    # - vincolo di CF1 rispetto a CF3
+    # - vincolo di CF1 rispetto a CF4
+    # e calcoliamo le intersezioni tra le rette dei vincoli ORCA di CF1 rispetto a CF2, CF3 e CF4. in questo modo otteniamo i ù
+    # candidati per la velocità di CF1 che rispettano i vincoli ORCA rispetto a tutti
     for (_, _, n1, c1), (_, _, n2, c2) in combinations(lines, 2):
         determinant = n1[0] * n2[1] - n1[1] * n2[0]
 
@@ -195,6 +200,8 @@ def solve_orca(preferred, constraints, max_speed):
     if not valid:
         raise ValueError('ORCA_INFEASIBLE: no feasible velocity')
 
+    # qui cerchiamo di restituire la velocità più vicina a quella preferita tra quelle ammissibili, 
+    # in modo da rispettare i vincoli ORCA e il limite di velocità massima, ma avvicinandoci il più possibile alla velocità preferita
     return min(
         valid,
         key=lambda v: (
@@ -204,11 +211,17 @@ def solve_orca(preferred, constraints, max_speed):
     )
 
 
-# --------------------------------------------------
-# VELOCITY ESTIMATOR FOR ORCA
-# --------------------------------------------------
-
+# Velocity estimator for ORCA
+# TODO: in simulazione questo filtro non è necessario perchè la velocità stimata da Gazebo è già molto precisa. 
+# Con Motive, invece, la stima della velocità dai dati di posizione è fondamentale per il corretto funzionamento di ORCA.
 class VelocityEstimator:
+    """
+    Stima la velocità di ciascun drone a partire dalle posizioni misurate.
+    Utilizza un filtro esponenziale per ridurre il rumore della stima.
+    
+    È importante perché ORCA ha bisogno di conoscere sia la posizione sia 
+    la velocità degli altri droni per prevedere le possibili collisioni.
+    """
     def __init__(self, alpha=0.25):
         self.alpha = alpha
         self.previous = None
@@ -248,11 +261,16 @@ class VelocityEstimator:
         return self.velocity
 
 
-# --------------------------------------------------
-# TELEMETRY
-# --------------------------------------------------
-
+# Telemetry logging
 class Telemetry:
+    """
+    Gestisce la ricezione dei dati di telemetria da un drone.
+    Aggiornamento ogni 50ms
+    La telemetria viene ricevuta in modo asincrono: i dati possono arrivare mentre il ciclo principale sta calcolando 
+    le velocità ORCA.
+    Lock() protegge l'aggiornamento e la lettura dello stato condiviso, così il ciclo principale non legge una struttura 
+    mentre viene modificata.
+    """
     def __init__(self, cf, name):
         self.name = name
         self.lock = Lock()
@@ -261,6 +279,7 @@ class Telemetry:
 
         self.config = LogConfig(name=f'Gazebo4{name}', period_in_ms=50)
 
+        # variabili dello stimatore di stato del Crazyflie, eseguito nel firmware SITL.
         for variable in ('x', 'y', 'z', 'vx', 'vy', 'vz'):
             self.config.add_variable('stateEstimate.' + variable, 'float')
 
@@ -301,12 +320,26 @@ class Telemetry:
     def close(self):
         self.config.stop()
 
+# TODO: dobbiamo creare una misura d'emergenza adatta per i test in laboratorio quando si presenta una perdita di telemetria
+# TODO: Quando passeremo al laboratorio, la sorgente principale delle posizioni potrebbe diventare OptiTrack/Motive, anziché 
+# stateEstimate del firmware SITL.
+# L'idea sarà mantenere la stessa interfaccia:
+# state = {
+#     'x': ...,
+#     'y': ...,
+#     'z': ...,
+#     'vx': ...,
+#     'vy': ...,
+#     'vz': ...
+# }
+# ma ottenere questi dati da Motive, trasformandoli correttamente nel sistema di riferimento utilizzato dai Crazyflie.
 
-# --------------------------------------------------
-# DEADLOCK DETECTION
-# --------------------------------------------------
-
+# Deadlock detection for a pair of drones
 class PairDeadlockDetector:
+    """
+    Questa classe implementa il rilevamento del deadlock tra due Crazyflie e la gestione dell'attivazione e disattivazione 
+    del right-bias.
+    """
     def __init__(self, pair, args):
         self.pair = pair
         self.args = args
@@ -366,12 +399,15 @@ class PairDeadlockDetector:
                 print(f't={t:.1f}s: pair {i+1}-{j+1} STALL -> RIGHT-BIAS ON')
 
         return self.active
+    
+# TODO: per migliorarlo, in futuro potremmo aggiungere una condizione sulle velocità effettive, 
+# oppure confrontare il progresso su una finestra temporale più lunga.
+# attualmente il controllo sulla presenza o meno di un deadlock riguarda solamente il tempo trascorso in relazione alla distanza
+# dei singoli droni dal goal. pertanto potrebbe attivarsi anche nel caso in cui i droni si stiano muovendo per evitarsi ma non si
+# stanno avvicinando al goal
 
 
-# --------------------------------------------------
-# LANDING
-# --------------------------------------------------
-
+# Landing
 def land(scfs, telemetry):
     print('Landing...')
 
@@ -395,12 +431,24 @@ def land(scfs, telemetry):
         for scf in scfs:
             scf.cf.commander.send_stop_setpoint()
             scf.cf.supervisor.send_arming_request(False)
+            
+# ---------------------------------------------------------------------------------------------------------------
+# TODO: required=False permette di ottenere l'ultimo stato disponibile anche se la telemetria non è aggiornata. 
+# Se lo stato manca completamente, viene utilizzato FLIGHT_HEIGHT.
+
+# Questo comportamento è utile nella simulazione, ma richiederà particolare attenzione nel laboratorio: non dovremo utilizzare 
+# automaticamente quote potenzialmente obsolete durante una procedura di emergenza.
+
+# La logica attuale è adeguata per sperimentare un atterraggio graduale in Gazebo, ma presenta tre limiti importanti:
+# 1. La discesa termina dopo circa 4 secondi, indipendentemente dalla quota effettivamente raggiunta.
+# 2. Non viene mantenuta esplicitamente la posizione XY del goal.
+# 3. La manovra di discesa non tiene più conto dei vincoli ORCA.
+# Per il laboratorio adotterei una procedura che controlli continuamente quota, velocità verticale e distanza reciproca, 
+# distinguendo l'atterraggio normale da quello di emergenza.
+# ----------------------------------------------------------------------------------------------------------------
 
 
-# --------------------------------------------------
-# SAVE RESULTS
-# --------------------------------------------------
-
+# Save results
 def save_results(output, rows, status):
     output.mkdir(parents=True, exist_ok=True)
     (output / 'status.txt').write_text(status + '\n')
@@ -541,6 +589,7 @@ def run(args):
 
             print('Goals:', goals)
             print('Strategy:', args.strategy)
+            print('Deadlock-triggered bias:', args.strategy == 'deadlock-right-bias')
             print('Preferred speed limits:', args.speeds)
             print(f'PD gains: Kp={args.kp}, Kd={args.kd}')
             print(
@@ -639,33 +688,19 @@ def run(args):
                     for i in range(N_DRONES)
                 ]
                 
-                # EARLY RIGHT-BIAS
-                # The drones start avoiding head-on symmetry immediately.
-                # Right-bias is disabled after the two drones have passed.
+                # DEADLOCK-TRIGGERED RIGHT-BIAS
+                # ORCA is always active. A right-bias is applied to a pair
+                # ONLY after its detector reports a sustained lack of progress.
+                # For --strategy orca, no detector is activated and no bias
+                # is applied. Each detector starts inactive.
 
                 if args.strategy == 'deadlock-right-bias':
-                    bias = []
-
-                    for i, j in PAIRS:
-                        start_axis = (
-                            starts[j][0] - starts[i][0],
-                            starts[j][1] - starts[i][1]
-                        )
-
-                        current_axis = (
-                            positions[j][0] - positions[i][0],
-                            positions[j][1] - positions[i][1]
-                        )
-
-                        passed = (
-                            start_axis[0] * current_axis[0]
-                            + start_axis[1] * current_axis[1]
-                        ) < 0
-
-                        bias.append(not passed)
-
+                    bias = [
+                        detector.update(t, positions, goals, starts)
+                        for detector in detectors
+                    ]
                 else:
-                    bias = [False, False]
+                    bias = [False] * len(PAIRS)
 
                 for pair_id, (i, j) in enumerate(PAIRS):
                     if bias[pair_id]:
@@ -819,7 +854,6 @@ def run(args):
 # --------------------------------------------------
 # ARGUMENTS
 # --------------------------------------------------
-
 def positive(value):
     x = float(value)
 
@@ -868,7 +902,7 @@ def main():
     parser.add_argument('--stall-distance', type=positive, default=0.90)
     parser.add_argument('--stall-min-goal-distance', type=positive, default=0.25)
 
-    # Right-bias
+    # Right-bias (enabled only after deadlock detection)
     parser.add_argument('--bias-angle', type=positive, default=45.0)
     parser.add_argument('--bias-timeout', type=positive, default=15.0)
 
