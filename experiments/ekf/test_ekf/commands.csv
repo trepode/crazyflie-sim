@@ -1,0 +1,1 @@
+t,drone,source,bias,frame,x,y,goal_x,goal_y,goal_distance,separation,pd_vx,pd_vy,pref_vx,pref_vy,safe_vx,safe_vy,cmd_cf_vx,cmd_cf_vy,cmd_cf_vz,cmd_accel,observed_vx,observed_vy,frame_offset

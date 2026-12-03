@@ -1,0 +1,1 @@
+t,drone,rb_id,source,bias,frame,x,y,goal_x,goal_y,goal_distance,separation,pd_vx,pd_vy,pref_vx,pref_vy,safe_vx,safe_vy,cmd_cf_vx,cmd_cf_vy,cmd_dx,cmd_dy,goal_cos,observed_vx,observed_vy,prev_cmd_cos,motive_yaw,ekf_yaw,frame_offset,ekf_position_error,ekf_yaw_error

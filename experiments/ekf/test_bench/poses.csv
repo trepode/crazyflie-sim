@@ -1,0 +1,1 @@
+t,frame,drone,rb_id,sent_pairs_before,motive_x,motive_y,motive_z,target_x,target_y,target_z,ekf_x,ekf_y,ekf_z,anchor_m_x,anchor_m_y,anchor_m_z,anchor_ekf_x,anchor_ekf_y,anchor_ekf_z,motive_delta,ekf_delta,position_error,yaw_error,motive_yaw,target_yaw,ekf_yaw,frame_offset,qx,qy,qz,qw,sample_skew,decision
