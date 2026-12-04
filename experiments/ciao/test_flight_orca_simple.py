@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Two real Crazyflies, Motive Z-up, planar ORCA. Supervised lab only.
-Automatic takeoff. No external pose injection; no body correction.
-Use a clear flight enclosure and independent pilot takeover. ORCA is not a guarantee.
+"""
+Two Crazyflies, Motive Z-up, planar ORCA.
+Task: change the drones' positions while avoiding collisions.
 """
 import argparse
 import csv
@@ -31,9 +31,18 @@ GEOFENCE_MARGIN = 0.60  # relative to the starting XY rectangle
 SERVER_IP = "127.0.0.1"
 CLIENT_IP = "127.0.0.1"
 
+
+# function to convert velocities from world frame to body frame
 def to_body(v, yaw):
-    c, s = math.cos(yaw), math.sin(yaw)
-    return np.array([c*v[0] + s*v[1], -s*v[0] + c*v[1]])
+    c = math.cos(yaw)
+    s = math.sin(yaw)
+    
+    R_world_to_body = np.array([
+        [c, s],
+        [-s, c]
+    ])
+    
+    return R_world_to_body @ v
 
 
 def read_motive(tracker, ids):

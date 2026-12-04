@@ -18,12 +18,7 @@ class NatNetTracker:
     - ultima ricezione valida per ogni Rigid Body.
     """
 
-    def __init__(
-        self,
-        server_ip="127.0.0.1",
-        local_ip="127.0.0.1",
-        use_multicast=False,
-    ):
+    def __init__(self, server_ip="127.0.0.1", local_ip="127.0.0.1", use_multicast=False):
         self.server_ip = server_ip
         self.local_ip = local_ip
         self.use_multicast = use_multicast
@@ -46,18 +41,12 @@ class NatNetTracker:
         self._lock = threading.Lock()
         self._first_frame_event = threading.Event()
 
-        self.client.on_data_frame_received_event.handlers.append(
-            self._on_frame_received
-        )
+        self.client.on_data_frame_received_event.handlers.append(self._on_frame_received)
 
-        self.client.on_data_description_received_event.handlers.append(
-            self._on_description_received
-        )
+        self.client.on_data_description_received_event.handlers.append(self._on_description_received)
 
-    # --------------------------------------------------
-    # VALIDITA' TRACKING
-    # --------------------------------------------------
 
+    # TRACKING VALIDITY 
     @staticmethod
     def _tracking_valid(rb):
         """
@@ -86,29 +75,22 @@ class NatNetTracker:
 
         return None
 
-    # --------------------------------------------------
+    
     # CALLBACK NATNET
-    # --------------------------------------------------
-
     def _on_frame_received(self, data_frame: DataFrame):
         """
-        Viene eseguito quando arriva un nuovo frame.
-
-        Il timestamp viene aggiornato qui, NON quando
-        lo script richiede una posizione memorizzata.
+        Executed when a new frame arrives.
+        Operations:
+        - update the number of frames received
+        - update the last frame time
+        - update the rigid bodies dictionary
         """
 
         now = time.monotonic()
 
-        bodies = {
-            rb.id_num: rb
-            for rb in data_frame.rigid_bodies
-        }
+        bodies = {rb.id_num: rb for rb in data_frame.rigid_bodies}
 
-        flags = {
-            rb_id: self._tracking_valid(rb)
-            for rb_id, rb in bodies.items()
-        }
+        flags = {rb_id: self._tracking_valid(rb) for rb_id, rb in bodies.items()}
 
         with self._lock:
             self._num_frames += 1
@@ -128,35 +110,24 @@ class NatNetTracker:
                 except (ValueError, TypeError):
                     continue
 
-                if (
-                    len(pos) == 3
-                    and all(math.isfinite(v) for v in pos)
-                ):
+                if (len(pos) == 3 and all(math.isfinite(v) for v in pos)):
                     self._last_valid_at[rb_id] = now
 
             self._first_frame_event.set()
 
-    def _on_description_received(
-        self,
-        desc: DataDescriptions,
-    ):
+    def _on_description_received(self, desc: DataDescriptions):
         with self._lock:
             self._data_descriptions = desc
 
-    # --------------------------------------------------
+    
     # CONNECTION
-    # --------------------------------------------------
-
     def connect(self):
         self.client.connect()
         self.client.request_modeldef()
 
     def start_async(self):
         """
-        Avvia la ricezione NatNet indipendentemente
-        dal ciclo di controllo principale.
-
-        Dopo start_async() non chiamare update().
+        This function starts the NatNet reception (independently of the main control loop).
         """
         self.client.run_async()
 
@@ -166,10 +137,8 @@ class NatNetTracker:
     def close(self):
         self.client.shutdown()
 
-    # --------------------------------------------------
-    # FRAME INFORMATION
-    # --------------------------------------------------
 
+    # FRAME INFORMATION
     @property
     def num_frames(self):
         with self._lock:
@@ -207,17 +176,9 @@ class NatNetTracker:
                     continue
 
                 try:
-                    position = tuple(
-                        float(v) for v in rb.pos
-                    )
+                    position = tuple(float(v) for v in rb.pos)
 
-                    if (
-                        len(position) != 3
-                        or not all(
-                            math.isfinite(v)
-                            for v in position
-                        )
-                    ):
+                    if (len(position) != 3 or not all(math.isfinite(v) for v in position)):
                         position = None
 
                 except (ValueError, TypeError):
@@ -244,7 +205,6 @@ class NatNetTracker:
     # --------------------------------------------------
     # COMPATIBILITA' CON IL VECCHIO TRACKER
     # --------------------------------------------------
-
     def get_rigid_body(self, id_num):
         with self._lock:
             return self._rigid_bodies.get(id_num)
@@ -292,10 +252,5 @@ class NatNetTracker:
         self.connect()
         return self
 
-    def __exit__(
-        self,
-        exc_type,
-        exc_value,
-        traceback,
-    ):
+    def __exit__(self, exc_type, exc_value, traceback):
         self.close()

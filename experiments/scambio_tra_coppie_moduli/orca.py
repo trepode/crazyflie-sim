@@ -1,46 +1,38 @@
+"""ORCA 2D per lo scambio di posizioni tra Crazyflie.
 
-"""ORCA 2D per il test a due Crazyflie (ricostruzione compatibile).
+Contiene in un unico modulo:
+  - compute_orca_constraint(...): costruzione del semipiano ORCA per una coppia;
+  - solve_orca(...): solver geometrico per tutti i vincoli di un drone.
 
-Questa e' una nuova implementazione del metodo ORCA/RVO2, NON una copia
-verificata del vecchio orca_lib.py usato nel volo reale.
+Input di posizione e velocita' devono usare lo stesso sistema di riferimento.
+``radius`` e' il raggio di un singolo drone; ``max_speed`` limita il modulo
+ della velocita' calcolata.
 
-Le funzioni pubbliche mantengono l'interfaccia richiesta da real_orca.py:
-    compute_orca_constraint(p_a, v_a, p_b, v_b, radius, time_horizon, dt)
-    choose_orca_velocity(v_pref, line_point, line_direction, max_speed)
-
-Tutte le posizioni e velocita' devono appartenere ALLO STESSO sistema di
-coordinate 2D (nel codice reale: piano Motive X-Z; nella simulazione: mondo X-Y).
-
-Questa libreria gestisce UN solo vincolo ORCA alla volta, dunque e' progettata
-per il caso di due droni senza ostacoli. Non applica vincoli di accelerazione,
-ritardo del controller, o disturbi: non offre garanzie di sicurezza sul volo reale.
+Questo e' il solver geometrico originale dello script a quattro droni,
+NON il solver incrementale RVO2. Non include pareti, fallback o vincoli
+di accelerazione. Se non esiste una soluzione, solleva ORCA_INFEASIBLE.
 """
 
 import math
+from itertools import combinations
 
 _EPS = 1e-12
 _TOL = 1e-9
 
-
 def _add(a, b):
     return (a[0] + b[0], a[1] + b[1])
-
 
 def _sub(a, b):
     return (a[0] - b[0], a[1] - b[1])
 
-
 def _scale(v, k):
     return (v[0] * k, v[1] * k)
-
 
 def _dot(a, b):
     return a[0] * b[0] + a[1] * b[1]
 
-
 def _det(a, b):
     return a[0] * b[1] - a[1] * b[0]
-
 
 def _norm(v):
     return math.hypot(v[0], v[1])
@@ -124,44 +116,96 @@ def compute_orca_constraint(p_a, v_a, p_b, v_b, radius, time_horizon, dt):
     return line_point, line_direction, u
 
 
-def choose_orca_velocity(v_pref, line_point, line_direction, max_speed):
-    """Sceglie la velocita' piu' vicina a v_pref entro UN vincolo ORCA.
+def norm(v):
+    return math.hypot(*v)
 
-    Minimizza ||v-v_pref|| con:
-      det(line_direction, v-line_point) >= 0
-      ||v|| <= max_speed
+def clamp(value, lo, hi):
+    return max(lo, min(hi, value))
 
-    Se regione ammissibile e disco velocita' non si intersecano, solleva
-    ValueError: e' preferibile segnalare il problema anziche' restituire
-    silenziosamente una velocita' che viola i vincoli.
+
+def solve_orca(preferred, constraints, max_speed):
     """
-    if max_speed <= 0.0:
-        raise ValueError("max_speed deve essere positivo")
-    dir_len = _norm(line_direction)
-    if dir_len < _EPS:
-        raise ValueError("Vincolo ORCA non valido: direzione nulla")
-    direction = _scale(line_direction, 1.0 / dir_len)
+    Find the velocity closest to preferred subject to:
+    - all ORCA half-plane constraints
+    - maximum speed
 
-    # Minimo senza il vincolo ORCA: proiezione della velocita' preferita
-    # sul disco di velocita' consentite.
-    pref_len = _norm(v_pref)
-    if pref_len <= max_speed:
-        candidate = (float(v_pref[0]), float(v_pref[1]))
+    Simplified 2D multi-constraint solver.
+    """
+    tol = 1e-8
+
+    def dot(a, b):
+        return a[0] * b[0] + a[1] * b[1]
+
+    lines = []
+
+    for point, direction in constraints:
+        length = norm(direction)
+
+        if length < 1e-12:
+            raise ValueError('Invalid ORCA line')
+
+        d = (direction[0] / length, direction[1] / length)
+        normal = (-d[1], d[0])
+        lines.append((point, d, normal, dot(normal, point)))
+
+    def feasible(v):
+        return norm(v) <= max_speed + tol and all(
+            dot(n, v) >= c - tol for _, _, n, c in lines
+        )
+
+    pref_length = norm(preferred)
+
+    if pref_length <= max_speed:
+        initial = preferred
     else:
-        candidate = _scale(v_pref, max_speed / pref_len)
+        initial = (
+            preferred[0] * max_speed / pref_length,
+            preferred[1] * max_speed / pref_length
+        )
 
-    if _det(direction, _sub(candidate, line_point)) >= -_TOL:
-        return candidate
+    candidates = [initial, (0.0, 0.0)]
 
-    # Il minimo vincolato si trova sulla retta ORCA. In coordinate 1D:
-    # v = line_point + t*direction. Risolvi l'intersezione retta/disco.
-    dot_pd = _dot(line_point, direction)
-    discr = dot_pd * dot_pd + max_speed * max_speed - _dot(line_point, line_point)
-    if discr < -_TOL:
-        raise ValueError("ORCA infeasible: semipiano e limite di velocita' disgiunti")
+    for point, direction, _, _ in lines:
+        b = dot(point, direction)
+        discriminant = b * b + max_speed ** 2 - dot(point, point)
 
-    s = math.sqrt(max(0.0, discr))
-    t_min, t_max = -dot_pd - s, -dot_pd + s
-    t_preferred = _dot(_sub(v_pref, line_point), direction)
-    t = max(t_min, min(t_max, t_preferred))
-    return _add(line_point, _scale(direction, t))
+        if discriminant < -tol:
+            continue
+
+        root = math.sqrt(max(0.0, discriminant))
+        low, high = -b - root, -b + root
+
+        target_t = dot(
+            (preferred[0] - point[0], preferred[1] - point[1]),
+            direction
+        )
+
+        for t in (clamp(target_t, low, high), low, high):
+            candidates.append((
+                point[0] + t * direction[0],
+                point[1] + t * direction[1]
+            ))
+
+    for (_, _, n1, c1), (_, _, n2, c2) in combinations(lines, 2):
+        determinant = n1[0] * n2[1] - n1[1] * n2[0]
+
+        if abs(determinant) < 1e-12:
+            continue
+
+        candidates.append((
+            (c1 * n2[1] - n1[1] * c2) / determinant,
+            (n1[0] * c2 - c1 * n2[0]) / determinant
+        ))
+
+    valid = [v for v in candidates if feasible(v)]
+
+    if not valid:
+        raise ValueError('ORCA_INFEASIBLE: no feasible velocity')
+
+    return min(
+        valid,
+        key=lambda v: (
+            (v[0] - preferred[0]) ** 2 +
+            (v[1] - preferred[1]) ** 2
+        )
+    )
