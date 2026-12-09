@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Two real Crazyflies, Motive Z-up, planar ORCA. Supervised lab only.
+"""Four real Crazyflies, two simultaneous pair swaps, Motive Z-up, planar ORCA. Supervised lab only.
 Automatic takeoff. No external pose injection; no body correction.
 Use a clear flight enclosure and independent pilot takeover. ORCA is not a guarantee.
 """
@@ -8,7 +8,10 @@ import csv
 import math
 import time
 from contextlib import ExitStack
+from itertools import combinations
 from threading import Lock, Thread
+from datetime import datetime
+from pathlib import Path
 
 import numpy as np
 from scipy.spatial.transform import Rotation
@@ -33,6 +36,15 @@ GEOFENCE_MARGIN = 0.60  # relative to the starting XY rectangle
 SERVER_IP = "127.0.0.1"
 CLIENT_IP = "127.0.0.1"
 
+GOAL_RADIUS = 0.15
+ARRIVAL_SPEED = 0.06
+
+# Index order: E4, E9, EA, EB (Motive IDs 4, 9, 10, 11).
+N_DRONES = 4
+PAIRS = ((0, 1), (2, 3))
+PARTNERS = (1, 0, 3, 2)
+PAIR_INDEX = (0, 0, 1, 1)
+
 def to_body(v, yaw):
     c, s = math.cos(yaw), math.sin(yaw)
     return np.array([c*v[0] + s*v[1], -s*v[0] + c*v[1]])
@@ -42,6 +54,64 @@ def turn_right(v, degrees):
     angle = math.radians(degrees)
     c, s = math.cos(angle), math.sin(angle)
     return np.array([c*v[0] + s*v[1], -s*v[0] + c*v[1]])
+
+
+def solve_orca(preferred, constraints, max_speed):
+    """Closest velocity to preferred satisfying ALL ORCA half-planes and speed limit.
+
+    In 2D the optimum is the unconstrained disk projection, a projection on
+    a constraint line (clipped to the speed disk), or an intersection of two
+    constraint lines. Do not select a velocity violating another neighbor.
+    """
+    tol = 1e-9
+    preferred = np.asarray(preferred, dtype=float)
+    if max_speed <= 0 or not math.isfinite(max_speed) or not np.isfinite(preferred).all():
+        raise ValueError('Invalid ORCA input')
+    lines = []
+    for point, direction in constraints:
+        point = np.asarray(point, dtype=float)
+        direction = np.asarray(direction, dtype=float)
+        length = np.linalg.norm(direction)
+        if not np.isfinite(point).all() or not np.isfinite(direction).all() or length < 1e-12:
+            raise ValueError('Invalid ORCA line')
+        direction = direction / length
+        normal = np.array([-direction[1], direction[0]])
+        lines.append((point, direction, normal, float(normal @ point)))
+
+    initial = preferred * min(1., max_speed / max(np.linalg.norm(preferred), 1e-12))
+
+    def feasible(velocity):
+        return (np.isfinite(velocity).all()
+                and np.linalg.norm(velocity) <= max_speed + tol
+                and all(normal @ velocity >= offset - tol
+                        for _, _, normal, offset in lines))
+
+    if feasible(initial):
+        return initial
+    candidates = []
+    for point, direction, normal, offset in lines:
+        # Point on the line nearest the origin; line/disk intersection.
+        discriminant = max_speed**2 - offset**2
+        if discriminant < -1e-12:
+            continue
+        center = offset * normal
+        span = math.sqrt(max(0., discriminant))
+        target = float(direction @ (preferred - center))
+        for t in (np.clip(target, -span, span), -span, span):
+            candidates.append(center + t * direction)
+
+    for (_, _, n1, c1), (_, _, n2, c2) in combinations(lines, 2):
+        determinant = n1[0]*n2[1] - n1[1]*n2[0]
+        if abs(determinant) > 1e-12:
+            candidates.append(np.array([
+                (c1*n2[1] - n1[1]*c2) / determinant,
+                (n1[0]*c2 - c1*n2[0]) / determinant
+            ]))
+
+    valid = [velocity for velocity in candidates if feasible(velocity)]
+    if not valid:
+        raise ValueError('ORCA infeasible: no velocity satisfies all neighbors and speed limit')
+    return min(valid, key=lambda velocity: np.sum((velocity - preferred)**2))
 
 
 def read_motive(tracker, ids):
@@ -145,10 +215,10 @@ def land(cfs, telemetry, ground, floor):
         # Exceptional fallback only; NEVER confirm a drone still in the air.
         while True:
             try:
-                answer = input('Only after physical touchdown, type LANDED 1 or LANDED 2: ').strip().upper()
+                answer = input('Only after physical touchdown, type LANDED 1, 2, 3 or 4: ').strip().upper()
             except (EOFError, OSError):
                 return
-            if answer in ('LANDED 1', 'LANDED 2'):
+            if answer in tuple(f'LANDED {i+1}' for i in cfs):
                 with manual_lock:
                     manual.add(int(answer[-1])-1)
 
@@ -208,7 +278,7 @@ def run(a):
     from cflib.crazyflie import Crazyflie
     from cflib.crazyflie.syncCrazyflie import SyncCrazyflie
     from natnet_tracker import NatNetTracker
-    from orca_lib import compute_orca_constraint, choose_orca_velocity
+    from orca_lib import compute_orca_constraint
 
     tracker = NatNetTracker(server_ip=SERVER_IP, local_ip=CLIENT_IP, use_multicast=a.multicast)
     cflib.crtp.init_drivers(enable_debug_driver=False)
@@ -219,9 +289,10 @@ def run(a):
     t0 = time.monotonic()
 
     def separation(poses):
-        if all(k in poses for k in a.ids):
-            return float(np.linalg.norm(poses[a.ids[0]][0][:2]-poses[a.ids[1]][0][:2]))
-        return None
+        # Minimum XY distance among all visible pairs (six when all are tracked).
+        visible = [poses[k][0][:2] for k in a.ids if k in poses]
+        return min((float(np.linalg.norm(p-q))
+                    for p,q in combinations(visible, 2)), default=None)
 
     def record(phase, poses, measured=None, pref=None, safe=None, body=None):
         for i,k in enumerate(a.ids):
@@ -239,7 +310,7 @@ def run(a):
         if not tracker.wait_for_first_frame(5.):
             raise RuntimeError('No NatNet frames')
         with ExitStack() as stack:
-            for i,uri in enumerate((a.uri1,a.uri2)):
+            for i,uri in enumerate((a.uri1,a.uri2,a.uri3,a.uri4)):
                 scf = stack.enter_context(SyncCrazyflie(uri,cf=Crazyflie(rw_cache='./cache')))
                 scf.wait_for_params()
                 cfs[i] = scf.cf
@@ -254,7 +325,7 @@ def run(a):
                 floor[i] = d['range.zrange']
                 if abs(ground[i]) > .10 or not 0 <= floor[i] <= 70:
                     raise RuntimeError(f'CF{i+1}: start on floor with valid range/estimate')
-            print(f'E4/E9 mapping: {a.uri1} -> ID {a.ids[0]}, {a.uri2} -> ID {a.ids[1]}')
+            print('Drone mapping:', ', '.join(f'{uri} -> ID {k}' for uri,k in zip((a.uri1,a.uri2,a.uri3,a.uri4),a.ids)), flush=True)
             try:
                 # TAKEOFF
                 print(f'Takeoff to {HEIGHT:.2f} m', flush=True)
@@ -288,7 +359,10 @@ def run(a):
                 while True:
                     tick = time.monotonic()
                     stamp,poses = read_motive(tracker,a.ids)
-                    if len(poses) == 2:
+                    distance = separation(poses)
+                    if distance is not None and distance < MIN_SEPARATION:
+                        raise RuntimeError('Minimum separation guard')
+                    if len(poses) == N_DRONES:
                         break
                     for i, cf in armed.items():
                         cf.commander.send_hover_setpoint(0., 0., 0., ground[i]+HEIGHT)
@@ -297,27 +371,32 @@ def run(a):
                         raise RuntimeError(f'Motive tracking unavailable for {TRACKING_TIMEOUT:g} s before ORCA')
                     pause(tick)
                 starts = np.array([poses[k][0][:2] for k in a.ids])
-                goals = starts[::-1].copy()
-                swap_axis = starts[1] - starts[0]
-                initial_distance = np.linalg.norm(swap_axis)
-                if initial_distance <= 2 * RADIUS:
-                    raise RuntimeError('Initial separation must exceed combined ORCA radius')
-                swap_axis /= initial_distance
-                passed = False
+                goals = starts[list(PARTNERS)].copy()
+                if separation(poses) <= 2 * RADIUS:
+                    raise RuntimeError('Initial separation of every pair must exceed combined ORCA radius')
+                swap_axes = np.array([starts[j] - starts[i] for i,j in PAIRS])
+                swap_axes /= np.linalg.norm(swap_axes, axis=1)[:, None]
+                passed = [False] * len(PAIRS)
                 low,high = starts.min(axis=0)-GEOFENCE_MARGIN,starts.max(axis=0)+GEOFENCE_MARGIN
                 prev = starts.copy()
-                v = np.zeros((2,2))
+                v = np.zeros((N_DRONES,2))
                 begin = time.monotonic()
                 last_print = -1.
                 status = 'TIMEOUT_OR_DEADLOCK'
                 print('Starts:',starts,'Goals:',goals)
-                print(f'Right-bias ON: {RIGHT_BIAS:.0f} deg', flush=True)
+                print('Swap pairs:', [(a.ids[i], a.ids[j]) for i,j in PAIRS], flush=True)
+                print(f'Right-bias ON: {RIGHT_BIAS:.0f} deg for both pairs', flush=True)
                 tracking_lost_since = None
                 recovery_sample = None
                 while time.monotonic()-begin < a.duration:
                     tick = time.monotonic()
                     t,poses = read_motive(tracker,a.ids)
-                    if len(poses) != 2:
+                    if len(poses) != N_DRONES:
+                        distance = separation(poses)
+                        if distance is not None and distance < MIN_SEPARATION:
+                            record('separation_abort', poses)
+                            status = 'MIN_SEPARATION'
+                            break
                         recovery_sample = None
                         if tracking_lost_since is None:
                             tracking_lost_since = tick
@@ -356,31 +435,42 @@ def run(a):
                         recovery_sample = None
                         tracking_lost_since = None
                         print('Motive: tracking recovered', flush=True)
-                    if not passed and np.dot(xy[1] - xy[0], swap_axis) <= 0:
-                        passed = True
-                        print('Drones passed: right-bias OFF', flush=True)
+                    for pair_index, (i,j) in enumerate(PAIRS):
+                        if not passed[pair_index] and np.dot(xy[j] - xy[i], swap_axes[pair_index]) <= 0:
+                            passed[pair_index] = True
+                            print(f'IDs {a.ids[i]} / {a.ids[j]} passed: right-bias OFF', flush=True)
                     if t > stamp:
                         raw = (xy-prev)/(t-stamp)
                         if not np.isfinite(raw).all() or np.max(np.linalg.norm(raw,axis=1)) > 1.:
                             raise RuntimeError('Invalid tracking velocity')
                         v = .25*raw+.75*v
                         prev,stamp = xy.copy(),t
-                    errors = goals-xy
-                    if np.max(np.linalg.norm(errors,axis=1)) <= .04 and np.max(np.linalg.norm(v,axis=1)) <= .02:
+                    errors = goals - xy
+
+                    goal_distances = np.linalg.norm(errors, axis=1)
+                    speeds = np.linalg.norm(v, axis=1)
+
+                    if np.all(goal_distances <= GOAL_RADIUS) and np.all(speeds <= ARRIVAL_SPEED):
                         status = 'GOALS_REACHED'
+                        print('All four drones reached their goals!', flush=True)
                         break
                     pref = []
                     safe = []
                     body = []
-                    for i in range(2):
+                    for i in range(N_DRONES):
                         desired = a.kp*errors[i]-a.kd*v[i]
                         desired *= min(1., PREF_SPEED/max(np.linalg.norm(desired),1e-9))
-                        if not passed:
+                        if not passed[PAIR_INDEX[i]]:
                             desired = turn_right(desired, RIGHT_BIAS)
                         pref.append(desired)
-                        j = 1-i
-                        point,direction,_ = compute_orca_constraint(tuple(xy[i]),tuple(v[i]),tuple(xy[j]),tuple(v[j]),RADIUS,TAU,DT)
-                        vel = np.asarray(choose_orca_velocity(tuple(pref[i]),point,direction,MAX_SPEED),float)
+                        # Each drone avoids the three other drones, not just its partner.
+                        constraints = []
+                        for j in range(N_DRONES):
+                            if j == i:
+                                continue
+                            point,direction,_ = compute_orca_constraint(tuple(xy[i]),tuple(v[i]),tuple(xy[j]),tuple(v[j]),RADIUS,TAU,DT)
+                            constraints.append((point,direction))
+                        vel = solve_orca(desired,constraints,MAX_SPEED)
                         if vel.shape != (2,) or not np.isfinite(vel).all() or np.linalg.norm(vel) > MAX_SPEED+1e-6:
                             raise RuntimeError('Invalid ORCA output')
                         safe.append(vel)
@@ -416,15 +506,27 @@ if __name__ == '__main__':
     p.add_argument('--orca',action='store_true',help='Compatibility flag; ORCA is default')
     p.add_argument('--uri1',default='radio://0/80/2M/E7E7E7E7E4')
     p.add_argument('--uri2',default='radio://0/80/2M/E7E7E7E7E9')
-    p.add_argument('--ids',nargs=2,type=int,default=[2,3])
+    p.add_argument('--uri3', default='radio://0/80/2M/E7E7E7E7EA')
+    p.add_argument('--uri4', default='radio://0/80/2M/E7E7E7E7EB')
+    p.add_argument('--ids',nargs=N_DRONES,type=int,default=[4,9,10,11], help='Motive IDs in URI order; pair 1-2, pair 3-4')
     p.add_argument('--multicast',action='store_true')
     p.add_argument('--duration',type=float,default=60.)
     p.add_argument('--kp',type=float,default=.8)
     p.add_argument('--kd',type=float,default=1.2)
-    p.add_argument('--output',default='two_drone_orca_simple.csv')
-    p.add_argument('--takeoff-only',action='store_true',help='Both drones hover then land, without swap')
+    # Create results directory
+    results_dir = Path("results")
+    results_dir.mkdir(exist_ok=True)
+
+    # Generate unique experiment filename
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+
+    p.add_argument(
+        '--output',
+        default=str(results_dir / f"orca_experiment_{timestamp}.csv")
+)
+    p.add_argument('--takeoff-only',action='store_true',help='All four drones hover then land, without swap')
     a=p.parse_args()
-    if (a.uri1 == a.uri2 or len(set(a.ids))!=2 or not 0 < HEIGHT <= 1.5
+    if (len({a.uri1, a.uri2, a.uri3, a.uri4}) != N_DRONES or len(set(a.ids)) != N_DRONES or not 0 < HEIGHT <= 1.5
             or not 0 < a.duration <= 90 or not all(math.isfinite(x) and x >= 0 for x in (a.kp,a.kd))):
         p.error('Invalid configuration')
     run(a)
