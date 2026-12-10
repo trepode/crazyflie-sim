@@ -5,6 +5,10 @@ Use a clear flight enclosure and independent pilot takeover. ORCA is not a guara
 """
 import argparse
 import csv
+import json
+from collections import deque
+from datetime import datetime
+from pathlib import Path
 import math
 import time
 from contextlib import ExitStack
@@ -20,12 +24,19 @@ HOVER_TIME = 2.0
 
 TAKEOFF_TIME = HEIGHT / TAKEOFF_SPEED + HOVER_TIME
 DT = 0.05
-RADIUS = 0.3
-TAU = 5.0
-PREF_SPEED = 0.15
-MAX_SPEED = 0.3
+RADIUS = 0.4
+TAU = 8.0
+PREF_SPEED = 0.2
+MAX_SPEED = 0.4
 MIN_SEPARATION = 0.65
 RIGHT_BIAS = 45.0
+# Reactive bias detector (same thresholds as the previous reactive script).
+STALL_WINDOW = 4.0
+STALL_PROGRESS = 0.02
+STALL_DISTANCE = 0.90
+STALL_MIN_GOAL_DISTANCE = 0.25
+STALL_SPEED = 0.04
+BIAS_TIMEOUT = 15.0
 GOAL_RADIUS = 0.15
 ARRIVAL_SPEED = 0.06
 LAND_SPEED = 0.18
@@ -44,6 +55,68 @@ def turn_right(v, degrees):
     angle = math.radians(degrees)
     c, s = math.cos(angle), math.sin(angle)
     return np.array([c*v[0] + s*v[1], -s*v[0] + c*v[1]])
+
+
+class PairDeadlockDetector:
+    """Detect sustained lack of progress near the other drone, using Motive."""
+
+    def __init__(self):
+        self.history = deque()
+        self.active = False
+        self.activated_at = None
+        self.activations = 0
+
+    def reset(self):
+        self.history.clear()
+        self.active = False
+        self.activated_at = None
+
+    def update(self, t, xy, goals, v, swap_axis):
+        if RIGHT_BIAS == 0.0:
+            self.reset()
+            return False
+        errors = np.linalg.norm(goals - xy, axis=1)
+        speeds = np.linalg.norm(v, axis=1)
+        distance = float(np.linalg.norm(xy[1] - xy[0]))
+        passed = np.dot(xy[1] - xy[0], swap_axis) <= 0.0
+
+        if self.active:
+            if ((passed and distance > 2 * RADIUS + 0.06)
+                    or t - self.activated_at >= BIAS_TIMEOUT):
+                self.reset()
+                print('Right-bias OFF: passed or recovery timeout', flush=True)
+            return self.active
+
+        # Observe only continuous, valid tracking while the pair is in conflict.
+        if (distance > STALL_DISTANCE or np.any(errors <= STALL_MIN_GOAL_DISTANCE)
+                or (passed and distance > 2 * RADIUS + 0.06)):
+            self.history.clear()
+            return False
+        if self.history and t <= self.history[-1][0]:
+            return False
+        if self.history and t - self.history[-1][0] > AGE:
+            self.history.clear()
+        self.history.append((t, float(errors.sum()), speeds.copy()))
+        # Keep the sample immediately before the start of the full window.
+        while len(self.history) > 1 and self.history[1][0] <= t - STALL_WINDOW:
+            self.history.popleft()
+        if t - self.history[0][0] < STALL_WINDOW:
+            return False
+        progress = self.history[0][1] - float(errors.sum())
+        # Integrate speed over the observation interval (irregular Motive timestamps).
+        samples = list(self.history)
+        speed_integral = sum(((b[0] - a[0]) * (a[2] + b[2]) / 2
+                              for a, b in zip(samples, samples[1:])), np.zeros(2))
+        mean_speeds = speed_integral / (t - samples[0][0])
+        if progress < STALL_PROGRESS and np.all(mean_speeds <= STALL_SPEED):
+            self.active = True
+            self.activated_at = t
+            self.activations += 1
+            self.history.clear()
+            print(f'DEADLOCK DETECTED: progress={progress:.3f} m, '
+                  f'mean speeds={np.round(mean_speeds, 3)} m/s, '
+                  f'distance={distance:.3f} m -> Right-bias ON', flush=True)
+        return self.active
 
 
 def read_motive(tracker, ids):
@@ -205,7 +278,16 @@ def land(cfs, telemetry, ground, floor):
     print('Landing sequence completed (disarm requested).', flush=True)
 
 
-def run(a):
+def save_metadata(path, metadata):
+    # Write atomically so an interrupted update leaves the earlier JSON intact.
+    tmp = path.with_suffix(path.suffix + '.tmp')
+    with tmp.open('w', encoding='utf-8') as f:
+        json.dump(metadata, f, indent=2, ensure_ascii=False, allow_nan=False)
+        f.write('\n')
+    tmp.replace(path)
+
+
+def run(a, metadata):
     import cflib.crtp
     from cflib.crazyflie import Crazyflie
     from cflib.crazyflie.syncCrazyflie import SyncCrazyflie
@@ -216,6 +298,7 @@ def run(a):
     cflib.crtp.init_drivers(enable_debug_driver=False)
     rows = []
     status = 'NOT_STARTED'
+    detector = PairDeadlockDetector()
     telemetry, cfs, armed = {}, {}, {}
     ground, floor = {}, {}
     t0 = time.monotonic()
@@ -234,7 +317,8 @@ def run(a):
                          *(measured[i] if measured is not None else (math.nan,math.nan)),
                          *(pref[i] if pref is not None else (0.,0.)),
                          *(safe[i] if safe is not None else (0.,0.)),
-                         *(body[i] if body is not None else (0.,0.)),separation(poses)])
+                         *(body[i] if body is not None else (0.,0.)),separation(poses),
+                         int(detector.active) if phase == 'orca' else 0, detector.activations])
 
     try:
         tracker.connect(); tracker.start_async()
@@ -256,7 +340,7 @@ def run(a):
                 floor[i] = d['range.zrange']
                 if abs(ground[i]) > .10 or not 0 <= floor[i] <= 70:
                     raise RuntimeError(f'CF{i+1}: start on floor with valid range/estimate')
-            print(f'E4/E9 mapping: {a.uri1} -> ID {a.ids[0]}, {a.uri2} -> ID {a.ids[1]}')
+            print(f'Drone mapping: {a.uri1} -> ID {a.ids[0]}, {a.uri2} -> ID {a.ids[1]}')
             try:
                 # TAKEOFF
                 print(f'Takeoff to {HEIGHT:.2f} m', flush=True)
@@ -300,12 +384,13 @@ def run(a):
                     pause(tick)
                 starts = np.array([poses[k][0][:2] for k in a.ids])
                 goals = starts[::-1].copy()
+                metadata['starts_xy_m'] = starts.tolist()
+                metadata['goals_xy_m'] = goals.tolist()
                 swap_axis = starts[1] - starts[0]
                 initial_distance = np.linalg.norm(swap_axis)
                 if initial_distance <= 2 * RADIUS:
                     raise RuntimeError('Initial separation must exceed combined ORCA radius')
                 swap_axis /= initial_distance
-                passed = False
                 low,high = starts.min(axis=0)-GEOFENCE_MARGIN,starts.max(axis=0)+GEOFENCE_MARGIN
                 prev = starts.copy()
                 v = np.zeros((2,2))
@@ -313,7 +398,7 @@ def run(a):
                 last_print = -1.
                 status = 'TIMEOUT_OR_DEADLOCK'
                 print('Starts:',starts,'Goals:',goals)
-                print(f'Right-bias ON: {RIGHT_BIAS:.0f} deg', flush=True)
+                print(f'ORCA pure at start; deadlock-triggered right-bias: {RIGHT_BIAS:.0f} deg', flush=True)
                 tracking_lost_since = None
                 recovery_sample = None
                 while time.monotonic()-begin < a.duration:
@@ -321,6 +406,7 @@ def run(a):
                     t,poses = read_motive(tracker,a.ids)
                     if len(poses) != 2:
                         recovery_sample = None
+                        detector.reset()
                         if tracking_lost_since is None:
                             tracking_lost_since = tick
                             print(f'Motive: waiting up to {TRACKING_TIMEOUT:g} s for fresh poses...', flush=True)
@@ -358,9 +444,6 @@ def run(a):
                         recovery_sample = None
                         tracking_lost_since = None
                         print('Motive: tracking recovered', flush=True)
-                    if not passed and np.dot(xy[1] - xy[0], swap_axis) <= 0:
-                        passed = True
-                        print('Drones passed: right-bias OFF', flush=True)
                     if t > stamp:
                         raw = (xy-prev)/(t-stamp)
                         if not np.isfinite(raw).all() or np.max(np.linalg.norm(raw,axis=1)) > 1.:
@@ -372,13 +455,14 @@ def run(a):
                         status = 'GOALS_REACHED'
                         print('Both drones reached their goals!', flush=True)
                         break
+                    bias_active = detector.update(t, xy, goals, v, swap_axis)
                     pref = []
                     safe = []
                     body = []
                     for i in range(2):
                         desired = a.kp*errors[i]-a.kd*v[i]
                         desired *= min(1., PREF_SPEED/max(np.linalg.norm(desired),1e-9))
-                        if not passed:
+                        if bias_active:
                             desired = turn_right(desired, RIGHT_BIAS)
                         pref.append(desired)
                         j = 1-i
@@ -393,7 +477,7 @@ def run(a):
                     record('orca',poses,v,pref,safe,body)
                     if tick-begin-last_print >= 1.:
                         last_print = tick-begin
-                        print(f't={last_print:.1f}s d={distance:.2f}m | measured={np.round(v,3)} | ORCA={np.round(safe,3)}')
+                        print(f't={last_print:.1f}s d={distance:.2f}m | measured={np.round(v,3)} | ORCA={np.round(safe,3)} | bias={int(bias_active)}')
                     pause(tick)
             except (Exception,KeyboardInterrupt) as exc:
                 status = f'ABORT: {exc}'
@@ -401,7 +485,14 @@ def run(a):
             finally:
                 # Always land before logging shutdown or closing radio links.
                 land(armed,telemetry,ground,floor)
+                metadata['landing_sequence_completed'] = bool(armed)
+    except (Exception, KeyboardInterrupt) as exc:
+        status = f'ABORT: {type(exc).__name__}: {exc}'
+        raise
     finally:
+        metadata['status'] = status
+        metadata['bias_activations'] = detector.activations
+        metadata['csv_rows'] = len(rows)
         try:
             tracker.close()
         finally:
@@ -409,25 +500,55 @@ def run(a):
                 w=csv.writer(f)
                 w.writerow(['t','phase','cf','rb_id','motive_x','motive_y','motive_z','motive_yaw_deg',
                             'estimate_x','estimate_y','estimate_z','estimate_vx','estimate_vy','estimate_vz',
-                            'motive_vx','motive_vy','pref_vx','pref_vy','orca_vx','orca_vy','body_vx','body_vy','separation'])
+                            'motive_vx','motive_vy','pref_vx','pref_vy','orca_vx','orca_vy','body_vx','body_vy','separation','bias_active','bias_activations'])
                 w.writerows(rows)
+            metadata['csv_saved'] = True
             print('Status:',status,'CSV:',a.output)
 
 
 if __name__ == '__main__':
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--orca',action='store_true',help='Compatibility flag; ORCA is default')
-    p.add_argument('--uri1',default='radio://0/80/2M/E7E7E7E7E4')
+    p.add_argument('--uri1',default='radio://0/80/2M/E7E7E7E7E2')
     p.add_argument('--uri2',default='radio://0/80/2M/E7E7E7E7E9')
-    p.add_argument('--ids',nargs=2,type=int,default=[4,9])
+    p.add_argument('--ids',nargs=2,type=int,default=[2,9])
     p.add_argument('--multicast',action='store_true')
     p.add_argument('--duration',type=float,default=60.)
     p.add_argument('--kp',type=float,default=.8)
     p.add_argument('--kd',type=float,default=1.2)
-    p.add_argument('--output',default='two_drone_orca_simple.csv')
+    timestamp = datetime.now().strftime('%Y%m%d_%H%M%S_%f')
+    p.add_argument('--output',default=str(Path('results') / f'orca_experiment_{timestamp}.csv'))
     p.add_argument('--takeoff-only',action='store_true',help='Both drones hover then land, without swap')
     a=p.parse_args()
     if (a.uri1 == a.uri2 or len(set(a.ids))!=2 or not 0 < HEIGHT <= 1.5
             or not 0 < a.duration <= 90 or not all(math.isfinite(x) and x >= 0 for x in (a.kp,a.kd))):
         p.error('Invalid configuration')
-    run(a)
+    output_path = Path(a.output)
+    metadata_path = output_path.with_suffix('.json')
+    if metadata_path == output_path:
+        p.error('--output must not have a .json extension')
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    metadata = {
+        'started_at': datetime.now().astimezone().isoformat(),
+        'csv_file': str(output_path),
+        'parameters': {name: value for name, value in globals().items()
+                       if name.isupper() and isinstance(value, (int, float, str, bool))},
+        'arguments': vars(a).copy(),
+        'status': 'NOT_STARTED',
+        'starts_xy_m': None,
+        'goals_xy_m': None,
+        'bias_activations': 0,
+        'landing_sequence_completed': False,
+        'csv_saved': False,
+        'csv_rows': 0,
+    }
+    save_metadata(metadata_path, metadata)
+    try:
+        run(a, metadata)
+    except (Exception, KeyboardInterrupt) as exc:
+        metadata['status'] = f'ABORT: {type(exc).__name__}: {exc}'
+        raise
+    finally:
+        metadata['finished_at'] = datetime.now().astimezone().isoformat()
+        save_metadata(metadata_path, metadata)
+        print('Metadata JSON:', metadata_path, flush=True)
