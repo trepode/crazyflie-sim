@@ -1,0 +1,74 @@
+{
+  "started_at": "2026-12-10T18:27:54.850913+01:00",
+  "csv_file": "results\\EXP_asymmetric_speed_A\\run_20261210_182754_390.csv",
+  "parameters": {
+    "HEIGHT": 0.5,
+    "TAKEOFF_SPEED": 0.2,
+    "HOVER_TIME": 2.0,
+    "TAKEOFF_TIME": 4.5,
+    "DT": 0.05,
+    "RADIUS": 0.4,
+    "TAU": 8.0,
+    "PREF_SPEED_1": 0.15,
+    "PREF_SPEED_2": 0.3,
+    "MAX_SPEED_1": 0.6,
+    "MAX_SPEED_2": 0.6,
+    "MIN_SEPARATION": 0.2,
+    "RIGHT_BIAS": 45.0,
+    "STALL_WINDOW": 4.0,
+    "STALL_PROGRESS": 0.02,
+    "STALL_DISTANCE": 0.9,
+    "STALL_MIN_GOAL_DISTANCE": 0.25,
+    "STALL_SPEED": 0.04,
+    "BIAS_TIMEOUT": 15.0,
+    "GOAL_RADIUS": 0.15,
+    "ARRIVAL_SPEED": 0.06,
+    "LAND_SPEED": 0.18,
+    "AGE": 0.35,
+    "TRACKING_TIMEOUT": 5.0,
+    "GEOFENCE_MARGIN": 2,
+    "SERVER_IP": "127.0.0.1",
+    "CLIENT_IP": "127.0.0.1"
+  },
+  "arguments": {
+    "orca": false,
+    "uri1": "radio://0/80/2M/E7E7E7E7E2",
+    "uri2": "radio://0/80/2M/E7E7E7E7E9",
+    "ids": [
+      2,
+      9
+    ],
+    "multicast": false,
+    "duration": 60.0,
+    "kp": 0.8,
+    "kd": 1.2,
+    "output": "results/EXP_asymmetric_speed_A/run_20261210_182754_390.csv",
+    "takeoff_only": false
+  },
+  "status": "GOALS_REACHED",
+  "starts_xy_m": [
+    [
+      -0.17402569949626923,
+      1.3883371353149414
+    ],
+    [
+      0.09976186603307724,
+      -1.06572425365448
+    ]
+  ],
+  "goals_xy_m": [
+    [
+      0.09976186603307724,
+      -1.06572425365448
+    ],
+    [
+      -0.17402569949626923,
+      1.3883371353149414
+    ]
+  ],
+  "bias_activations": 0,
+  "landing_sequence_completed": true,
+  "csv_saved": true,
+  "csv_rows": 1078,
+  "finished_at": "2026-12-10T18:28:38.829264+01:00"
+}

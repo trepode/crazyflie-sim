@@ -1,0 +1,72 @@
+{
+  "started_at": "2026-12-10T18:46:04.903480+01:00",
+  "csv_file": "results\\EXP_higher_damping\\run_20261210_184604_442.csv",
+  "parameters": {
+    "HEIGHT": 0.5,
+    "TAKEOFF_SPEED": 0.2,
+    "HOVER_TIME": 2.0,
+    "TAKEOFF_TIME": 4.5,
+    "DT": 0.05,
+    "RADIUS": 0.4,
+    "TAU": 8.0,
+    "PREF_SPEED": 0.4,
+    "MAX_SPEED": 0.6,
+    "MIN_SEPARATION": 0.2,
+    "RIGHT_BIAS": 45.0,
+    "STALL_WINDOW": 4.0,
+    "STALL_PROGRESS": 0.02,
+    "STALL_DISTANCE": 0.9,
+    "STALL_MIN_GOAL_DISTANCE": 0.25,
+    "STALL_SPEED": 0.04,
+    "BIAS_TIMEOUT": 15.0,
+    "GOAL_RADIUS": 0.15,
+    "ARRIVAL_SPEED": 0.06,
+    "LAND_SPEED": 0.18,
+    "AGE": 0.35,
+    "TRACKING_TIMEOUT": 5.0,
+    "GEOFENCE_MARGIN": 2,
+    "SERVER_IP": "127.0.0.1",
+    "CLIENT_IP": "127.0.0.1"
+  },
+  "arguments": {
+    "orca": false,
+    "uri1": "radio://0/80/2M/E7E7E7E7E2",
+    "uri2": "radio://0/80/2M/E7E7E7E7E9",
+    "ids": [
+      2,
+      9
+    ],
+    "multicast": false,
+    "duration": 60.0,
+    "kp": 0.8,
+    "kd": 1.8,
+    "output": "results/EXP_higher_damping/run_20261210_184604_442.csv",
+    "takeoff_only": false
+  },
+  "status": "GOALS_REACHED",
+  "starts_xy_m": [
+    [
+      0.06256300956010818,
+      0.81062912940979
+    ],
+    [
+      -0.6585485339164734,
+      -0.9694185853004456
+    ]
+  ],
+  "goals_xy_m": [
+    [
+      -0.6585485339164734,
+      -0.9694185853004456
+    ],
+    [
+      0.06256300956010818,
+      0.81062912940979
+    ]
+  ],
+  "bias_activations": 0,
+  "landing_sequence_completed": true,
+  "csv_saved": true,
+  "csv_rows": 770,
+  "finished_at": "2026-12-10T18:46:42.314255+01:00"
+}

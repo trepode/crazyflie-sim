@@ -18,17 +18,17 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 
 # Experiment parameters
-HEIGHT = 1
+HEIGHT = 0.5
 TAKEOFF_SPEED = 0.20
 HOVER_TIME = 2.0
 
 TAKEOFF_TIME = HEIGHT / TAKEOFF_SPEED + HOVER_TIME
 DT = 0.05
-RADIUS = 0.4
+RADIUS = 0.3
 TAU = 8.0
 PREF_SPEED = 0.2
-MAX_SPEED = 0.4
-MIN_SEPARATION = 0.65
+MAX_SPEED = 0.3
+MIN_SEPARATION = 0.2
 RIGHT_BIAS = 45.0
 # Reactive bias detector (same thresholds as the previous reactive script).
 STALL_WINDOW = 4.0
