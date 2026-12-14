@@ -291,8 +291,8 @@ def run(a, metadata):
     import cflib.crtp
     from cflib.crazyflie import Crazyflie
     from cflib.crazyflie.syncCrazyflie import SyncCrazyflie
-    from natnet_tracker import NatNetTracker
-    from orca_lib import compute_orca_constraint, choose_orca_velocity
+    from src.natnet_tracker import NatNetTracker
+    from src.orca_lib import compute_orca_constraint, choose_orca_velocity
 
     tracker = NatNetTracker(server_ip=SERVER_IP, local_ip=CLIENT_IP, use_multicast=a.multicast)
     cflib.crtp.init_drivers(enable_debug_driver=False)
