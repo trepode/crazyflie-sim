@@ -1,0 +1,1 @@
+ABORT | FUSION | CF2 | horizontal displacement 0.105 > 0.100 m

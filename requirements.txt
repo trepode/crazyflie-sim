@@ -1,2 +1,5 @@
 cflib
 natnet
+numpy
+pandas
+matplotlib

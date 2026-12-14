@@ -1,0 +1,1 @@
+t,phase,drone,frame,x,y,z,onboard_z,height_reference,goal_x,goal_y,goal_distance,separation,yaw_motive_deg,source,pref_vx,pref_vy,safe_vx,safe_vy,observed_vx,observed_vy,acc_x,acc_y,roll_deg,pitch_deg,goal_cos

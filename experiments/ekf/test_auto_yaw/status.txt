@@ -1,0 +1,1 @@
+ABORT: CF2: sustained horizontal Motive speed 0.250 > 0.250 m/s for 0.25s

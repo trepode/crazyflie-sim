@@ -1,0 +1,1 @@
+ABORT: CF2: severe horizontal Motive speed 0.376 > 0.375 m/s
