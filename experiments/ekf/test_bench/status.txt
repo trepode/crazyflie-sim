@@ -1,1 +1,0 @@
-ABORT: Motive/EKF alignment timeout in hover: Motive/EKF altitude mismatch; check floor
